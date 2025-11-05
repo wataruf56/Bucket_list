@@ -1,0 +1,1394 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>本当にやりたいことを見つける - Priority Finder</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        * {
+            -webkit-tap-highlight-color: transparent;
+        }
+
+        .fade-in {
+            animation: fadeIn 0.3s ease-in;
+        }
+
+        .slide-up {
+            animation: slideUp 0.3s ease-out;
+        }
+
+        .scale-in {
+            animation: scaleIn 0.3s ease-out;
+        }
+
+        @keyframes fadeIn {
+            from { opacity: 0; }
+            to { opacity: 1; }
+        }
+
+        @keyframes slideUp {
+            from { transform: translateY(20px); opacity: 0; }
+            to { transform: translateY(0); opacity: 1; }
+        }
+
+        @keyframes scaleIn {
+            from { transform: scale(0.95); opacity: 0; }
+            to { transform: scale(1); opacity: 1; }
+        }
+
+        .task-card {
+            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            cursor: pointer;
+        }
+
+        .task-card:hover {
+            transform: translateX(4px);
+        }
+
+        .task-card:active {
+            transform: scale(0.98);
+        }
+
+        .priority-badge {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+        }
+
+        .btn-primary {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            transition: all 0.3s ease;
+        }
+
+        .btn-primary:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 10px 20px rgba(102, 126, 234, 0.4);
+        }
+
+        .btn-primary:active {
+            transform: translateY(0);
+        }
+
+        .modal-backdrop {
+            backdrop-filter: blur(5px);
+            -webkit-backdrop-filter: blur(5px);
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white min-h-screen">
+    <div id="app"></div>
+
+    <script>
+        // API Configuration
+        const API_URL = 'http://localhost:5000/api';
+
+        // Application state
+        const app = {
+            tasks: [],
+            currentView: 'login',
+            comparisonState: null,
+            editingTask: null,
+            selectedTask: null,
+            user: null,
+            token: null,
+            isFirstTime: false
+        };
+
+        // Authentication functions
+        async function apiCall(endpoint, options = {}) {
+            const url = `${API_URL}${endpoint}`;
+            const headers = {
+                'Content-Type': 'application/json',
+                ...options.headers
+            };
+
+            if (app.token) {
+                headers['Authorization'] = `Bearer ${app.token}`;
+            }
+
+            try {
+                const response = await fetch(url, {
+                    ...options,
+                    headers
+                });
+
+                const data = await response.json();
+
+                if (!response.ok) {
+                    throw new Error(data.error || 'エラーが発生しました');
+                }
+
+                return data;
+            } catch (error) {
+                console.error('API Error:', error);
+                throw error;
+            }
+        }
+
+        function saveAuthToken(token) {
+            app.token = token;
+            localStorage.setItem('auth_token', token);
+        }
+
+        function loadAuthToken() {
+            const token = localStorage.getItem('auth_token');
+            if (token) {
+                app.token = token;
+                return true;
+            }
+            return false;
+        }
+
+        function clearAuth() {
+            app.token = null;
+            app.user = null;
+            localStorage.removeItem('auth_token');
+        }
+
+        async function checkAuth() {
+            if (!loadAuthToken()) {
+                return false;
+            }
+
+            try {
+                const data = await apiCall('/auth/me');
+                app.user = data.user;
+                app.isFirstTime = data.user.isFirstTime;
+                return true;
+            } catch (error) {
+                clearAuth();
+                return false;
+            }
+        }
+
+        async function login(email, password) {
+            const data = await apiCall('/auth/login', {
+                method: 'POST',
+                body: JSON.stringify({ email, password })
+            });
+
+            saveAuthToken(data.token);
+            app.user = data.user;
+            app.isFirstTime = data.user.isFirstTime;
+            return data;
+        }
+
+        async function register(email, password, name) {
+            const data = await apiCall('/auth/register', {
+                method: 'POST',
+                body: JSON.stringify({ email, password, name })
+            });
+
+            saveAuthToken(data.token);
+            app.user = data.user;
+            app.isFirstTime = true;
+            return data;
+        }
+
+        function logout() {
+            clearAuth();
+            app.tasks = [];
+            app.currentView = 'login';
+            render();
+            showMessage('ログアウトしました');
+        }
+
+        // Task API functions
+        async function loadTasks() {
+            const data = await apiCall('/tasks');
+            app.tasks = data.tasks;
+        }
+
+        async function createTask(taskData) {
+            const data = await apiCall('/tasks', {
+                method: 'POST',
+                body: JSON.stringify(taskData)
+            });
+            return data.task;
+        }
+
+        async function updateTask(taskId, updates) {
+            const data = await apiCall(`/tasks/${taskId}`, {
+                method: 'PUT',
+                body: JSON.stringify(updates)
+            });
+            return data.task;
+        }
+
+        async function deleteTaskAPI(taskId) {
+            await apiCall(`/tasks/${taskId}`, {
+                method: 'DELETE'
+            });
+        }
+
+        async function bulkUpdateTasks(updates) {
+            await apiCall('/tasks/bulk-update', {
+                method: 'POST',
+                body: JSON.stringify({ updates })
+            });
+        }
+
+        async function deleteCompletedTasks() {
+            await apiCall('/tasks/completed/all', {
+                method: 'DELETE'
+            });
+        }
+
+        // Utility functions
+        function generateId() {
+            return 'task_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
+        }
+
+        function escapeHtml(text) {
+            const div = document.createElement('div');
+            div.textContent = text;
+            return div.innerHTML;
+        }
+
+        function showMessage(message, isError = false) {
+            const toast = document.createElement('div');
+            toast.className = `fixed top-4 left-4 right-4 p-4 rounded-lg shadow-lg fade-in z-50 ${
+                isError ? 'bg-red-600' : 'bg-green-600'
+            }`;
+            toast.textContent = message;
+            document.body.appendChild(toast);
+
+            setTimeout(() => {
+                toast.remove();
+            }, 3000);
+        }
+
+        // Render functions
+        function render() {
+            const appElement = document.getElementById('app');
+
+            switch(app.currentView) {
+                case 'login':
+                    appElement.innerHTML = renderLogin();
+                    break;
+                case 'register':
+                    appElement.innerHTML = renderRegister();
+                    break;
+                case 'welcome':
+                    appElement.innerHTML = renderWelcome();
+                    break;
+                case 'main':
+                    appElement.innerHTML = renderMain();
+                    break;
+                case 'completed':
+                    appElement.innerHTML = renderCompleted();
+                    break;
+                case 'addTask':
+                    appElement.innerHTML = renderAddTask();
+                    break;
+                case 'editTask':
+                    appElement.innerHTML = renderEditTask();
+                    break;
+                case 'comparison':
+                    appElement.innerHTML = renderComparison();
+                    break;
+                case 'settings':
+                    appElement.innerHTML = renderSettings();
+                    break;
+                case 'taskDetail':
+                    appElement.innerHTML = renderTaskDetail();
+                    break;
+            }
+        }
+
+        // Login screen
+        function renderLogin() {
+            return `
+                <div class="min-h-screen bg-gray-900 px-4 py-12 fade-in">
+                    <div class="max-w-sm mx-auto">
+                        <div class="text-center mb-8">
+                            <div class="w-20 h-20 mx-auto mb-4 bg-gradient-to-r from-purple-600 to-pink-600 rounded-full flex items-center justify-center">
+                                <span class="text-3xl">✨</span>
+                            </div>
+                            <h1 class="text-2xl font-bold mb-2 bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent">
+                                Priority Finder
+                            </h1>
+                            <p class="text-gray-400 text-sm">本当にやりたいことを見つけよう</p>
+                        </div>
+
+                        <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-4">
+                            <h2 class="text-lg font-semibold mb-4">ログイン</h2>
+
+                            <form onsubmit="handleLogin(event)">
+                                <div class="mb-4">
+                                    <label class="block text-sm font-medium mb-2">メールアドレス</label>
+                                    <input type="email" id="loginEmail" required
+                                        class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                        placeholder="your@email.com">
+                                </div>
+
+                                <div class="mb-6">
+                                    <label class="block text-sm font-medium mb-2">パスワード</label>
+                                    <input type="password" id="loginPassword" required
+                                        class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                        placeholder="••••••••">
+                                </div>
+
+                                <button type="submit" class="w-full py-3 btn-primary rounded-lg font-medium text-white">
+                                    ログイン
+                                </button>
+                            </form>
+                        </div>
+
+                        <div class="text-center">
+                            <p class="text-gray-400 text-sm">
+                                アカウントをお持ちでない方は
+                                <button onclick="app.currentView='register'; render()"
+                                    class="text-purple-400 hover:text-purple-300 font-medium">
+                                    新規登録
+                                </button>
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Register screen
+        function renderRegister() {
+            return `
+                <div class="min-h-screen bg-gray-900 px-4 py-12 fade-in">
+                    <div class="max-w-sm mx-auto">
+                        <div class="text-center mb-8">
+                            <div class="w-20 h-20 mx-auto mb-4 bg-gradient-to-r from-purple-600 to-pink-600 rounded-full flex items-center justify-center">
+                                <span class="text-3xl">✨</span>
+                            </div>
+                            <h1 class="text-2xl font-bold mb-2 bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent">
+                                Priority Finder
+                            </h1>
+                            <p class="text-gray-400 text-sm">本当にやりたいことを見つけよう</p>
+                        </div>
+
+                        <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-4">
+                            <h2 class="text-lg font-semibold mb-4">新規登録</h2>
+
+                            <form onsubmit="handleRegister(event)">
+                                <div class="mb-4">
+                                    <label class="block text-sm font-medium mb-2">名前（任意）</label>
+                                    <input type="text" id="registerName"
+                                        class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                        placeholder="山田太郎">
+                                </div>
+
+                                <div class="mb-4">
+                                    <label class="block text-sm font-medium mb-2">メールアドレス</label>
+                                    <input type="email" id="registerEmail" required
+                                        class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                        placeholder="your@email.com">
+                                </div>
+
+                                <div class="mb-6">
+                                    <label class="block text-sm font-medium mb-2">パスワード（6文字以上）</label>
+                                    <input type="password" id="registerPassword" required minlength="6"
+                                        class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                        placeholder="••••••••">
+                                </div>
+
+                                <button type="submit" class="w-full py-3 btn-primary rounded-lg font-medium text-white">
+                                    登録する
+                                </button>
+                            </form>
+                        </div>
+
+                        <div class="text-center">
+                            <p class="text-gray-400 text-sm">
+                                すでにアカウントをお持ちの方は
+                                <button onclick="app.currentView='login'; render()"
+                                    class="text-purple-400 hover:text-purple-300 font-medium">
+                                    ログイン
+                                </button>
+                            </p>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Welcome screen (first time)
+        function renderWelcome() {
+            return `
+                <div class="min-h-screen bg-gray-900 px-4 py-12 fade-in">
+                    <div class="max-w-sm mx-auto">
+                        <div class="text-center mb-8">
+                            <div class="w-20 h-20 mx-auto mb-4 bg-gradient-to-r from-purple-600 to-pink-600 rounded-full flex items-center justify-center">
+                                <span class="text-3xl">✨</span>
+                            </div>
+                            <h1 class="text-2xl font-bold mb-2 bg-gradient-to-r from-purple-400 to-pink-400 bg-clip-text text-transparent">
+                                本当にやりたいことを<br/>見つけよう
+                            </h1>
+                        </div>
+
+                        <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-6">
+                            <h2 class="text-lg font-semibold mb-4">このアプリの特別な機能</h2>
+
+                            <div class="space-y-4 text-sm">
+                                <div class="flex items-start">
+                                    <span class="text-purple-400 mr-3 text-lg">1️⃣</span>
+                                    <div>
+                                        <p class="font-medium mb-1">やりたいことを思いつくまま追加</p>
+                                        <p class="text-gray-400 text-xs">大きなことも小さなことも、何でもOK</p>
+                                    </div>
+                                </div>
+
+                                <div class="flex items-start">
+                                    <span class="text-purple-400 mr-3 text-lg">2️⃣</span>
+                                    <div>
+                                        <p class="font-medium mb-1">「どっちがよりやりたい？」に答える</p>
+                                        <p class="text-gray-400 text-xs">2つずつ比較して、直感で選ぶだけ</p>
+                                    </div>
+                                </div>
+
+                                <div class="flex items-start">
+                                    <span class="text-purple-400 mr-3 text-lg">3️⃣</span>
+                                    <div>
+                                        <p class="font-medium mb-1">本当の優先順位が自動で決まる</p>
+                                        <p class="text-gray-400 text-xs">自分でも気づかなかった「本当にやりたいこと」が1番上に！</p>
+                                    </div>
+                                </div>
+                            </div>
+                        </div>
+
+                        <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-6">
+                            <h3 class="font-medium mb-3 text-center text-purple-400">なぜこれが大切？</h3>
+                            <p class="text-sm text-gray-300 leading-relaxed">
+                                頭で考えた優先順位と、心が本当に望む優先順位は違うことがあります。
+                                <br/><br/>
+                                2択の比較を繰り返すことで、<span class="text-purple-400 font-medium">無意識の本音</span>が浮かび上がり、
+                                本当に大切なことから取り組めるようになります。
+                            </p>
+                        </div>
+
+                        <button onclick="startWelcome()"
+                            class="w-full py-4 btn-primary rounded-lg font-medium text-white text-lg">
+                            はじめる
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Main screen (task list)
+        function renderMain() {
+            const activeTasks = app.tasks.filter(t => !t.completed);
+
+            return `
+                <div class="min-h-screen bg-gray-900">
+                    <!-- Header -->
+                    <header class="bg-gray-800 px-4 py-3 flex items-center justify-between sticky top-0 z-10 shadow-lg">
+                        <div>
+                            <h1 class="text-lg font-bold">本当にやりたいこと</h1>
+                            <p class="text-xs text-gray-400">無意識の優先順位を発見</p>
+                        </div>
+                        <button onclick="app.currentView='settings'; render()"
+                            class="w-8 h-8 bg-gray-700 rounded-full flex items-center justify-center">
+                            <svg class="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                    d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                            </svg>
+                        </button>
+                    </header>
+
+                    <!-- Task list -->
+                    <div class="px-4 py-6 pb-24">
+                        ${activeTasks.length === 0 ? `
+                            <div class="text-center py-12">
+                                <div class="w-20 h-20 bg-gray-800 rounded-full flex items-center justify-center mx-auto mb-4">
+                                    <svg class="w-10 h-10 text-gray-600" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                            d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                                    </svg>
+                                </div>
+                                <p class="text-gray-400 mb-2">まだタスクがありません</p>
+                                <p class="text-gray-500 text-sm mb-4">「やりたいこと」を追加してみましょう</p>
+                                <div class="bg-gray-800 rounded-lg p-4 mx-4 text-left">
+                                    <p class="text-xs text-purple-400 mb-2">💡 ポイント</p>
+                                    <p class="text-xs text-gray-400">
+                                        複数のタスクを追加すると、2択の比較で
+                                        <span class="text-purple-400">本当の優先順位</span>が
+                                        自動的に決まります
+                                    </p>
+                                </div>
+                            </div>
+                        ` : `
+                            <div class="space-y-3">
+                                ${activeTasks.length === 1 ? `
+                                    <div class="bg-gray-800/50 rounded-lg p-4 mb-3 text-center">
+                                        <p class="text-sm text-purple-400 mb-1">💡 もっとタスクを追加しよう</p>
+                                        <p class="text-xs text-gray-400">
+                                            複数のタスクを追加すると、比較機能で
+                                            本当の優先順位が分かります
+                                        </p>
+                                    </div>
+                                ` : ''}
+                                ${activeTasks.map((task, index) => `
+                                    <div class="task-card ${index === 0 ? 'scale-in' : 'slide-up'}"
+                                        style="animation-delay: ${index * 0.05}s"
+                                        onclick="openTaskDetail('${task.id}')">
+                                        ${index === 0 ? `
+                                            <!-- First task special card -->
+                                            <div class="bg-gradient-to-r from-purple-600 to-pink-600 rounded-2xl p-1">
+                                                <div class="bg-gray-800 rounded-2xl p-4">
+                                                    <div class="flex items-center justify-between mb-2">
+                                                        <div>
+                                                            <span class="priority-badge text-xs font-bold px-2 py-1 rounded-full text-white">
+                                                                ⭐ 今一番やりたいこと！
+                                                            </span>
+                                                            <p class="text-xs text-purple-300 mt-1">比較で見つかった本当の1位</p>
+                                                        </div>
+                                                        <svg class="w-5 h-5 text-gray-400" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                                                        </svg>
+                                                    </div>
+                                                    <h3 class="text-lg font-semibold mb-1">${escapeHtml(task.title)}</h3>
+                                                    ${task.description ? `
+                                                        <p class="text-gray-400 text-xs">${escapeHtml(task.description)}</p>
+                                                    ` : ''}
+                                                </div>
+                                            </div>
+                                        ` : `
+                                            <!-- Regular card -->
+                                            <div class="bg-gray-800 rounded-xl p-4 shadow-lg">
+                                                <div class="flex items-center justify-between">
+                                                    <div class="flex-1">
+                                                        <div class="flex items-start justify-between mb-2">
+                                                            <span class="text-xs text-gray-500 font-medium">#${index + 1}</span>
+                                                        </div>
+                                                        <h3 class="font-semibold mb-1">${escapeHtml(task.title)}</h3>
+                                                        ${task.description ? `
+                                                            <p class="text-gray-400 text-xs">${escapeHtml(task.description)}</p>
+                                                        ` : ''}
+                                                    </div>
+                                                    <svg class="w-5 h-5 text-gray-400 ml-3" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M9 5l7 7-7 7" />
+                                                    </svg>
+                                                </div>
+                                            </div>
+                                        `}
+                                    </div>
+                                `).join('')}
+                            </div>
+                        `}
+                    </div>
+
+                    <!-- Bottom navigation -->
+                    <div class="fixed bottom-0 left-0 right-0 bg-gray-800 border-t border-gray-700">
+                        <div class="flex">
+                            <button onclick="app.currentView='main'; render()"
+                                class="flex-1 py-4 bg-gray-700 flex flex-col items-center">
+                                <svg class="w-6 h-6 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                        d="M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2" />
+                                </svg>
+                                <span class="text-xs">アクティブ</span>
+                            </button>
+                            <button onclick="startAddTask()"
+                                class="flex-1 py-4 flex flex-col items-center relative">
+                                <div class="absolute -top-6 w-14 h-14 btn-primary rounded-full flex items-center justify-center shadow-lg">
+                                    <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                        <path stroke-linecap="round" stroke-linejoin="round" stroke-width="3"
+                                            d="M12 4v16m8-8H4" />
+                                    </svg>
+                                </div>
+                            </button>
+                            <button onclick="app.currentView='completed'; render()"
+                                class="flex-1 py-4 flex flex-col items-center">
+                                <svg class="w-6 h-6 mb-1" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                        d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                </svg>
+                                <span class="text-xs">完了済み</span>
+                            </button>
+                        </div>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Add task screen
+        function renderAddTask() {
+            const examples = [
+                "富士山に登る",
+                "イタリアで本場のピザを食べる",
+                "TOEIC800点を取る",
+                "毎朝5時に起きる習慣をつける",
+                "家族と温泉旅行に行く",
+                "子供に自転車の乗り方を教える",
+                "本を100冊読む",
+                "起業して自分の会社を作る",
+                "マラソン完走する",
+                "ピアノで好きな曲を弾けるようになる"
+            ];
+            const randomExample = examples[Math.floor(Math.random() * examples.length)];
+
+            return `
+                <div class="min-h-screen bg-gray-900 px-4 py-6 fade-in">
+                    <div class="flex items-center mb-6">
+                        <button onclick="app.currentView='main'; render()" class="text-gray-400 hover:text-white">
+                            ← キャンセル
+                        </button>
+                        <h1 class="text-xl font-bold flex-1 text-center mr-8">新しいタスク</h1>
+                    </div>
+
+                    <form onsubmit="handleAddTask(event)">
+                        <div class="bg-gray-800 rounded-2xl p-6 shadow-xl">
+                            <div class="mb-4">
+                                <label class="block text-sm font-medium mb-2">やりたいこと</label>
+                                <input type="text" id="taskTitle" required maxlength="100"
+                                    class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                    placeholder="例: ${randomExample}">
+                                <div class="mt-2 text-xs text-gray-500">
+                                    💡 こんなことを追加できます：
+                                    <div class="mt-1">
+                                        行きたい場所 / 食べたいもの / なりたい自分 /
+                                        やってみたいこと / 家族にしてあげたいこと /
+                                        叶えたい夢 / 人生でやり残したくないこと
+                                    </div>
+                                    <div class="mt-2 p-2 bg-purple-900/20 rounded text-purple-400">
+                                        🎯 複数追加すると、2択比較で本当の優先順位が分かります
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="mb-6">
+                                <label class="block text-sm font-medium mb-2">詳細（任意）</label>
+                                <textarea id="taskDescription" rows="3" maxlength="500"
+                                    class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none"
+                                    placeholder="メモや詳細を追加"></textarea>
+                            </div>
+
+                            <button type="submit" class="w-full py-3 btn-primary rounded-lg font-medium text-white">
+                                追加する
+                            </button>
+                        </div>
+                    </form>
+
+                    <div class="mt-4 text-center text-gray-400 text-sm">
+                        <p>タスク数: ${app.tasks.filter(t => !t.completed).length} / 300</p>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Edit task screen
+        function renderEditTask() {
+            const task = app.editingTask;
+            if (!task) {
+                app.currentView = 'main';
+                render();
+                return '';
+            }
+
+            return `
+                <div class="min-h-screen bg-gray-900 px-4 py-6 fade-in">
+                    <div class="flex items-center mb-6">
+                        <button onclick="app.currentView='taskDetail'; app.editingTask=null; render()"
+                            class="text-gray-400 hover:text-white">
+                            ← キャンセル
+                        </button>
+                        <h1 class="text-xl font-bold flex-1 text-center mr-8">タスクを編集</h1>
+                    </div>
+
+                    <form onsubmit="handleEditTask(event)">
+                        <div class="bg-gray-800 rounded-2xl p-6 shadow-xl">
+                            <div class="mb-4">
+                                <label class="block text-sm font-medium mb-2">やりたいこと</label>
+                                <input type="text" id="editTaskTitle" required maxlength="100"
+                                    class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500"
+                                    value="${escapeHtml(task.title)}">
+                            </div>
+
+                            <div class="mb-6">
+                                <label class="block text-sm font-medium mb-2">詳細（任意）</label>
+                                <textarea id="editTaskDescription" rows="3" maxlength="500"
+                                    class="w-full px-4 py-3 bg-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-purple-500 resize-none">${escapeHtml(task.description || '')}</textarea>
+                            </div>
+
+                            <button type="submit" class="w-full py-3 btn-primary rounded-lg font-medium text-white">
+                                保存する
+                            </button>
+                        </div>
+                    </form>
+                </div>
+            `;
+        }
+
+        // Task detail screen
+        function renderTaskDetail() {
+            const task = app.selectedTask;
+            if (!task) {
+                app.currentView = 'main';
+                render();
+                return '';
+            }
+
+            const taskIndex = app.tasks.filter(t => !t.completed).findIndex(t => t.id === task.id);
+            const isFirstTask = taskIndex === 0;
+
+            return `
+                <div class="min-h-screen bg-gray-900 px-4 py-6 fade-in">
+                    <div class="flex items-center mb-6">
+                        <button onclick="app.currentView='main'; app.selectedTask=null; render()"
+                            class="text-gray-400 hover:text-white">
+                            ← 戻る
+                        </button>
+                        <h1 class="text-xl font-bold flex-1 text-center mr-8">タスク詳細</h1>
+                    </div>
+
+                    <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-4">
+                        ${isFirstTask ? `
+                            <div class="flex items-center mb-4">
+                                <span class="priority-badge text-sm font-bold px-3 py-1 rounded-full text-white">
+                                    ⭐ 今一番やりたいこと！
+                                </span>
+                            </div>
+                        ` : `
+                            <div class="flex items-center mb-4">
+                                <span class="text-sm text-gray-500 font-medium bg-gray-700 px-3 py-1 rounded-full">
+                                    優先順位 #${taskIndex + 1}
+                                </span>
+                            </div>
+                        `}
+
+                        <h2 class="text-2xl font-bold mb-3">${escapeHtml(task.title)}</h2>
+
+                        ${task.description ? `
+                            <div class="mb-4">
+                                <label class="text-sm text-gray-400 mb-1 block">詳細</label>
+                                <p class="text-gray-300">${escapeHtml(task.description)}</p>
+                            </div>
+                        ` : ''}
+
+                        <div class="pt-4 border-t border-gray-700">
+                            <label class="text-sm text-gray-400">作成日時</label>
+                            <p class="text-gray-300">${new Date(task.createdAt).toLocaleString('ja-JP')}</p>
+                        </div>
+                    </div>
+
+                    <div class="space-y-3">
+                        <button onclick="completeTask('${task.id}')"
+                            class="w-full py-3 bg-green-600 hover:bg-green-700 rounded-lg font-medium transition">
+                            ✓ タスクを完了する
+                        </button>
+
+                        <button onclick="startReorderTask('${task.id}')"
+                            class="w-full py-3 bg-gray-700 hover:bg-gray-600 rounded-lg font-medium transition">
+                            🔄 優先順位を見直す
+                        </button>
+
+                        <button onclick="editTask('${task.id}')"
+                            class="w-full py-3 bg-gray-700 hover:bg-gray-600 rounded-lg font-medium transition">
+                            ✏️ 編集する
+                        </button>
+
+                        <button onclick="deleteTask('${task.id}')"
+                            class="w-full py-3 bg-red-900 hover:bg-red-800 rounded-lg font-medium transition">
+                            🗑️ 削除する
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Comparison screen
+        function renderComparison() {
+            const state = app.comparisonState;
+            if (!state) {
+                app.currentView = 'main';
+                render();
+                return '';
+            }
+
+            const taskA = state.taskA;
+            const taskB = state.taskB;
+
+            const totalComparisons = Math.ceil(Math.log2(state.activeTasks.length));
+            const currentComparison = state.comparisons ? state.comparisons.length + 1 : 1;
+
+            return `
+                <div class="min-h-screen bg-gradient-to-b from-gray-900 via-purple-900/20 to-gray-900 px-4 py-6 flex flex-col fade-in">
+                    <div class="mb-6">
+                        <div class="text-center mb-4">
+                            <div class="inline-flex items-center justify-center w-12 h-12 bg-purple-600/20 rounded-full mb-3">
+                                <span class="text-2xl">🤔</span>
+                            </div>
+                            <h1 class="text-xl font-bold mb-2">どちらがよりやりたい？</h1>
+                            <p class="text-gray-400 text-sm mb-2">直感で選んでください</p>
+                            <div class="flex items-center justify-center gap-2 text-xs text-gray-500">
+                                <span>比較 ${currentComparison} / 約${totalComparisons}回</span>
+                            </div>
+                        </div>
+
+                        <div class="bg-gray-800/50 rounded-lg p-3 mb-4">
+                            <p class="text-xs text-center text-purple-400">
+                                💡 ヒント：考えすぎずに、心が動く方を選びましょう
+                            </p>
+                        </div>
+                    </div>
+
+                    <div class="flex-1 flex flex-col justify-center space-y-4">
+                        <div class="relative">
+                            <div class="absolute inset-0 bg-gradient-to-r from-purple-600/20 to-pink-600/20 blur-xl"></div>
+                            <button onclick="handleComparison('A')"
+                                class="relative w-full bg-gray-800 hover:bg-gray-700 border border-gray-700 hover:border-purple-500 rounded-2xl p-6 transition-all hover:scale-105 active:scale-95">
+                                <div class="flex items-center justify-between">
+                                    <div class="flex-1 text-left">
+                                        <span class="text-xs text-purple-400 font-medium">選択肢 A</span>
+                                        <div class="text-lg font-medium mt-1">${escapeHtml(taskA.title)}</div>
+                                    </div>
+                                    <div class="ml-3 text-purple-400">
+                                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                        </svg>
+                                    </div>
+                                </div>
+                            </button>
+                        </div>
+
+                        <div class="text-center text-gray-500 py-2">
+                            <div class="flex items-center justify-center gap-3">
+                                <div class="h-px bg-gray-700 w-16"></div>
+                                <span class="text-sm">VS</span>
+                                <div class="h-px bg-gray-700 w-16"></div>
+                            </div>
+                        </div>
+
+                        <div class="relative">
+                            <div class="absolute inset-0 bg-gradient-to-r from-pink-600/20 to-purple-600/20 blur-xl"></div>
+                            <button onclick="handleComparison('B')"
+                                class="relative w-full bg-gray-800 hover:bg-gray-700 border border-gray-700 hover:border-pink-500 rounded-2xl p-6 transition-all hover:scale-105 active:scale-95">
+                                <div class="flex items-center justify-between">
+                                    <div class="flex-1 text-left">
+                                        <span class="text-xs text-pink-400 font-medium">選択肢 B</span>
+                                        <div class="text-lg font-medium mt-1">${escapeHtml(taskB.title)}</div>
+                                    </div>
+                                    <div class="ml-3 text-pink-400">
+                                        <svg class="w-8 h-8" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                            <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                        </svg>
+                                    </div>
+                                </div>
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="mt-8">
+                        <button onclick="cancelComparison()"
+                            class="w-full py-3 bg-gray-800 hover:bg-gray-700 rounded-lg transition text-gray-400">
+                            キャンセル
+                        </button>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Completed tasks screen
+        function renderCompleted() {
+            const completedTasks = app.tasks.filter(t => t.completed);
+
+            return `
+                <div class="min-h-screen bg-gray-900">
+                    <header class="bg-gray-800 px-4 py-3 flex items-center sticky top-0 z-10 shadow-lg">
+                        <button onclick="app.currentView='main'; render()" class="text-gray-400 hover:text-white">
+                            ← 戻る
+                        </button>
+                        <h1 class="text-lg font-bold flex-1 text-center mr-8">完了済みタスク</h1>
+                    </header>
+
+                    <div class="px-4 py-6">
+                        ${completedTasks.length === 0 ? `
+                            <div class="text-center py-12">
+                                <p class="text-gray-400">完了したタスクはまだありません</p>
+                            </div>
+                        ` : `
+                            <div class="space-y-3">
+                                ${completedTasks.map((task, index) => `
+                                    <div class="bg-gray-800 rounded-xl p-4 shadow-lg slide-up"
+                                        style="animation-delay: ${index * 0.05}s">
+                                        <div class="flex items-center mb-2">
+                                            <svg class="w-5 h-5 text-green-500 mr-2" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                    d="M9 12l2 2 4-4m6 2a9 9 0 11-18 0 9 9 0 0118 0z" />
+                                            </svg>
+                                            <span class="text-xs text-gray-500">完了済み</span>
+                                        </div>
+                                        <h3 class="font-semibold mb-2 text-gray-300 line-through">${escapeHtml(task.title)}</h3>
+                                        ${task.description ? `
+                                            <p class="text-gray-500 text-sm mb-3">${escapeHtml(task.description)}</p>
+                                        ` : ''}
+                                        <div class="flex gap-2">
+                                            <button onclick="restoreTask('${task.id}')"
+                                                class="flex-1 py-2 bg-gray-700 hover:bg-gray-600 rounded-lg transition text-sm">
+                                                未完了に戻す
+                                            </button>
+                                            <button onclick="deleteTask('${task.id}', true)"
+                                                class="px-3 py-2 bg-red-900 hover:bg-red-800 rounded-lg transition">
+                                                <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                                                    <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                                                        d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                                                </svg>
+                                            </button>
+                                        </div>
+                                    </div>
+                                `).join('')}
+                            </div>
+                        `}
+                    </div>
+                </div>
+            `;
+        }
+
+        // Settings screen
+        function renderSettings() {
+            const activeTasks = app.tasks.filter(t => !t.completed);
+            const completedTasks = app.tasks.filter(t => t.completed);
+
+            return `
+                <div class="min-h-screen bg-gray-900 px-4 py-6 fade-in">
+                    <div class="flex items-center mb-6">
+                        <button onclick="app.currentView='main'; render()" class="text-gray-400 hover:text-white">
+                            ← 戻る
+                        </button>
+                        <h1 class="text-xl font-bold flex-1 text-center mr-8">設定</h1>
+                    </div>
+
+                    <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-4">
+                        <h2 class="text-lg font-semibold mb-4">ユーザー情報</h2>
+                        <div class="space-y-3">
+                            ${app.user.name ? `
+                                <div class="flex justify-between">
+                                    <span class="text-gray-400">名前</span>
+                                    <span class="font-medium">${escapeHtml(app.user.name)}</span>
+                                </div>
+                            ` : ''}
+                            <div class="flex justify-between">
+                                <span class="text-gray-400">メールアドレス</span>
+                                <span class="font-medium text-sm">${escapeHtml(app.user.email)}</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-4">
+                        <h2 class="text-lg font-semibold mb-4">統計情報</h2>
+                        <div class="space-y-3">
+                            <div class="flex justify-between">
+                                <span class="text-gray-400">アクティブなタスク</span>
+                                <span class="font-medium">${activeTasks.length} / 300</span>
+                            </div>
+                            <div class="flex justify-between">
+                                <span class="text-gray-400">完了したタスク</span>
+                                <span class="font-medium">${completedTasks.length}</span>
+                            </div>
+                            <div class="flex justify-between">
+                                <span class="text-gray-400">総タスク数</span>
+                                <span class="font-medium">${app.tasks.length}</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-4">
+                        <h2 class="text-lg font-semibold mb-4">データ管理</h2>
+                        <div class="space-y-3">
+                            <button onclick="clearCompleted()"
+                                class="w-full py-3 bg-gray-700 hover:bg-gray-600 rounded-lg transition">
+                                🗑️ 完了タスクをすべて削除
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="bg-gray-800 rounded-2xl p-6 shadow-xl mb-4">
+                        <h2 class="text-lg font-semibold mb-4">アカウント</h2>
+                        <div class="space-y-3">
+                            <button onclick="logout()"
+                                class="w-full py-3 bg-red-900 hover:bg-red-800 rounded-lg transition">
+                                ログアウト
+                            </button>
+                        </div>
+                    </div>
+
+                    <div class="bg-gray-800 rounded-2xl p-6 shadow-xl">
+                        <h2 class="text-lg font-semibold mb-4">アプリについて</h2>
+                        <p class="text-gray-400 text-sm mb-2">
+                            本当にやりたいことを見つける v1.0
+                        </p>
+                        <p class="text-gray-500 text-xs mb-3">
+                            2択の比較により、無意識の優先順位を発見するアプリ
+                        </p>
+                        <p class="text-gray-500 text-xs">
+                            データはサーバーに安全に保存されています。
+                            ログインすれば、どのデバイスからでもアクセスできます。
+                        </p>
+                    </div>
+                </div>
+            `;
+        }
+
+        // Event handlers
+        async function handleLogin(event) {
+            event.preventDefault();
+            const email = document.getElementById('loginEmail').value;
+            const password = document.getElementById('loginPassword').value;
+
+            try {
+                await login(email, password);
+                await loadTasks();
+
+                if (app.isFirstTime) {
+                    app.currentView = 'welcome';
+                } else {
+                    app.currentView = 'main';
+                }
+
+                render();
+                showMessage('ログインしました');
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        async function handleRegister(event) {
+            event.preventDefault();
+            const name = document.getElementById('registerName').value;
+            const email = document.getElementById('registerEmail').value;
+            const password = document.getElementById('registerPassword').value;
+
+            try {
+                await register(email, password, name);
+                app.currentView = 'welcome';
+                render();
+                showMessage('登録しました！ようこそ！');
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        async function startWelcome() {
+            try {
+                await apiCall('/auth/first-time', {
+                    method: 'PUT'
+                });
+                app.isFirstTime = false;
+                app.currentView = 'main';
+                render();
+            } catch (error) {
+                console.error('First time update error:', error);
+                app.currentView = 'main';
+                render();
+            }
+        }
+
+        function openTaskDetail(taskId) {
+            const task = app.tasks.find(t => t.id === taskId);
+            if (task) {
+                app.selectedTask = task;
+                app.currentView = 'taskDetail';
+                render();
+            }
+        }
+
+        function startAddTask() {
+            if (app.tasks.filter(t => !t.completed).length >= 300) {
+                showMessage('タスクの上限（300個）に達しています', true);
+                return;
+            }
+            app.currentView = 'addTask';
+            render();
+        }
+
+        async function handleAddTask(event) {
+            event.preventDefault();
+            const title = document.getElementById('taskTitle').value;
+            const description = document.getElementById('taskDescription').value;
+
+            try {
+                const activeTasks = app.tasks.filter(t => !t.completed);
+
+                if (activeTasks.length === 0) {
+                    const task = await createTask({
+                        title,
+                        description,
+                        priority: 0
+                    });
+                    app.tasks.push(task);
+                    app.currentView = 'main';
+                    render();
+                    showMessage('タスクを追加しました');
+                } else {
+                    // Start comparison
+                    const newTask = {
+                        id: generateId(),
+                        title,
+                        description,
+                        completed: false,
+                        createdAt: new Date().toISOString()
+                    };
+                    startComparison(newTask, 'add');
+                }
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        function editTask(taskId) {
+            const task = app.tasks.find(t => t.id === taskId);
+            if (task) {
+                app.editingTask = task;
+                app.currentView = 'editTask';
+                render();
+            }
+        }
+
+        async function handleEditTask(event) {
+            event.preventDefault();
+            const title = document.getElementById('editTaskTitle').value;
+            const description = document.getElementById('editTaskDescription').value;
+
+            try {
+                const updatedTask = await updateTask(app.editingTask.id, {
+                    title,
+                    description
+                });
+
+                const taskIndex = app.tasks.findIndex(t => t.id === app.editingTask.id);
+                if (taskIndex !== -1) {
+                    app.tasks[taskIndex] = updatedTask;
+
+                    if (app.selectedTask && app.selectedTask.id === app.editingTask.id) {
+                        app.selectedTask = updatedTask;
+                    }
+                }
+
+                app.editingTask = null;
+                app.currentView = 'taskDetail';
+                render();
+                showMessage('タスクを更新しました');
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        async function deleteTask(taskId, isCompleted = false) {
+            if (!confirm('このタスクを削除しますか？')) return;
+
+            try {
+                await deleteTaskAPI(taskId);
+                app.tasks = app.tasks.filter(t => t.id !== taskId);
+
+                if (app.currentView === 'taskDetail') {
+                    app.selectedTask = null;
+                    app.currentView = 'main';
+                }
+
+                render();
+                showMessage('タスクを削除しました');
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        async function completeTask(taskId) {
+            try {
+                const updatedTask = await updateTask(taskId, { completed: true });
+
+                const taskIndex = app.tasks.findIndex(t => t.id === taskId);
+                if (taskIndex !== -1) {
+                    app.tasks[taskIndex] = updatedTask;
+                }
+
+                if (app.currentView === 'taskDetail') {
+                    app.selectedTask = null;
+                    app.currentView = 'main';
+                }
+
+                render();
+                showMessage('タスクを完了しました！');
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        async function restoreTask(taskId) {
+            try {
+                const task = app.tasks.find(t => t.id === taskId);
+                if (!task) return;
+
+                const activeTasks = app.tasks.filter(t => !t.completed && t.id !== taskId);
+
+                if (activeTasks.length === 0) {
+                    const updatedTask = await updateTask(taskId, { completed: false, priority: 0 });
+                    const taskIndex = app.tasks.findIndex(t => t.id === taskId);
+                    if (taskIndex !== -1) {
+                        app.tasks[taskIndex] = updatedTask;
+                    }
+                    app.currentView = 'main';
+                    render();
+                    showMessage('タスクを復活しました');
+                } else {
+                    task.completed = false;
+                    startComparison(task, 'restore');
+                }
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        function startReorderTask(taskId) {
+            const task = app.tasks.find(t => t.id === taskId);
+            if (task) {
+                startComparison(task, 'reorder');
+            }
+        }
+
+        // Comparison logic
+        function startComparison(task, mode) {
+            const activeTasks = app.tasks.filter(t => !t.completed && t.id !== task.id);
+
+            app.comparisonState = {
+                task,
+                mode,
+                activeTasks,
+                left: 0,
+                right: activeTasks.length,
+                comparisons: [],
+                taskA: null,
+                taskB: null
+            };
+
+            nextComparison();
+        }
+
+        function nextComparison() {
+            const state = app.comparisonState;
+
+            if (state.left >= state.right) {
+                finishComparison();
+                return;
+            }
+
+            const mid = Math.floor((state.left + state.right) / 2);
+            state.taskA = state.task;
+            state.taskB = state.activeTasks[mid];
+
+            app.currentView = 'comparison';
+            render();
+        }
+
+        function handleComparison(choice) {
+            const state = app.comparisonState;
+            const mid = Math.floor((state.left + state.right) / 2);
+
+            state.comparisons.push({
+                taskA: state.taskA,
+                taskB: state.taskB,
+                choice: choice
+            });
+
+            if (choice === 'A') {
+                state.right = mid;
+            } else {
+                state.left = mid + 1;
+            }
+
+            nextComparison();
+        }
+
+        async function finishComparison() {
+            const state = app.comparisonState;
+            const position = state.left;
+
+            try {
+                if (state.mode === 'add') {
+                    // Create task with correct priority
+                    const newTask = await createTask({
+                        title: state.task.title,
+                        description: state.task.description,
+                        priority: position
+                    });
+
+                    // Reload all tasks to get updated priorities
+                    await loadTasks();
+
+                    if (position === 0) {
+                        showMessage('🎉 新しい「今一番やりたいこと」が見つかりました！');
+                    } else {
+                        showMessage(`タスクを追加しました（優先順位：${position + 1}位）`);
+                    }
+                } else {
+                    // Update priority
+                    await updateTask(state.task.id, { priority: position });
+
+                    // Reload all tasks
+                    await loadTasks();
+
+                    if (state.mode === 'restore') {
+                        showMessage(`タスクを復活しました（優先順位：${position + 1}位）`);
+                    } else {
+                        if (position === 0) {
+                            showMessage('🎉 新しい「今一番やりたいこと」が決まりました！');
+                        } else {
+                            showMessage(`優先順位を更新しました（新しい順位：${position + 1}位）`);
+                        }
+                    }
+                }
+
+                app.comparisonState = null;
+                app.currentView = 'main';
+                render();
+            } catch (error) {
+                showMessage(error.message, true);
+                app.comparisonState = null;
+                app.currentView = 'main';
+                render();
+            }
+        }
+
+        function cancelComparison() {
+            app.comparisonState = null;
+            app.currentView = 'main';
+            render();
+        }
+
+        async function clearCompleted() {
+            if (!confirm('完了したタスクをすべて削除しますか？')) return;
+
+            try {
+                await deleteCompletedTasks();
+                app.tasks = app.tasks.filter(t => !t.completed);
+                render();
+                showMessage('完了タスクを削除しました');
+            } catch (error) {
+                showMessage(error.message, true);
+            }
+        }
+
+        // Initialize app
+        async function init() {
+            const isAuthenticated = await checkAuth();
+
+            if (isAuthenticated) {
+                await loadTasks();
+
+                if (app.isFirstTime) {
+                    app.currentView = 'welcome';
+                } else {
+                    app.currentView = 'main';
+                }
+            } else {
+                app.currentView = 'login';
+            }
+
+            render();
+        }
+
+        // Start the app
+        init();
+    </script>
+</body>
+</html>
